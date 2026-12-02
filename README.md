@@ -98,3 +98,7 @@ node --test test/  # unit tests of the layout and catalog logic
 ## Publish
 
 App-mod repo: `mods/mod-manager` at the root, `RECIPE.md`, `preview.png`, topic `herdr-mod`. See `.agents/skills/herdr-publish/`.
+
+## License
+
+MIT © 2026 [Pablo Werlang](https://github.com/werlang). See [`LICENSE`](LICENSE).
