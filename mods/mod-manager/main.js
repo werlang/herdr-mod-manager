@@ -970,14 +970,14 @@ export default class ModManager extends View {
       .child(label);
   }
 
-  row(t, mod) {
+  row(t, mod, updates) {
     const facts = [];
     if (mod.layouts.length) facts.push(`Layout: ${mod.layouts.join(", ")}`);
     if (mod.usedBy.length) facts.push(`Used by ${mod.usedBy.join(", ")}`);
     if (mod.keys.length) facts.push(`Keys: ${mod.keys.join(", ")}`);
     const error = this.errors[mod.name];
     const source = this.sources[mod.name];
-    const update = this.updates.find((u) => u.name === mod.name);
+    const update = updates.find((u) => u.name === mod.name);
     const candidates = !source && !mod.shipped && !mod.self && this.index ? candidatesFor(mod.name, this.entries) : [];
     const origin = h_flex().gap(8).items_center();
     if (source) {
@@ -1027,12 +1027,12 @@ export default class ModManager extends View {
   }
 
   /** One listing in Browse; click to expand its preview and actions. */
-  entryRow(t, e) {
+  entryRow(t, e, updates) {
     const key = entryKey(e);
     const open = this.expanded === key;
     const installed = installedFrom(e, this.sources);
     const folders = Object.values(installed);
-    const update = this.updates.find((u) => folders.includes(u.name));
+    const update = updates.find((u) => folders.includes(u.name));
     const looseName = !folders.length && e.modNames.some((n) => this.takenNames().has(n));
     const busy = this.busy[key] || (update && this.busy[update.name]);
     const error = this.errors[key] ?? (update && this.errors[update.name]);
@@ -1122,7 +1122,7 @@ export default class ModManager extends View {
     return div().flex_none().px(10).pt(12).pb(4).text_size(11.5).font_medium().text_color(t.dim).child(label);
   }
 
-  installedList(t) {
+  installedList(t, updates) {
     const mods = this.mods ?? [];
     const yours = mods.filter((m) => !m.shipped && this.matches(m));
     const herdrs = mods.filter((m) => m.shipped && this.matches(m));
@@ -1134,7 +1134,7 @@ export default class ModManager extends View {
     }
     list.push(this.section(t, `Your mods · ${yours.length}${off ? ` · ${off} off` : ""}`));
     if (!yours.length) list.push(div().px(10).py(6).text_size(12.5).text_color(t.dim).child(this.query ? "No mod matches." : "No mods of your own yet."));
-    list.push(...yours.map((m) => this.row(t, m)));
+    list.push(...yours.map((m) => this.row(t, m, updates)));
     list.push(
       h_flex()
         .flex_none()
@@ -1153,11 +1153,11 @@ export default class ModManager extends View {
         .child(svg(I(this.showShipped ? "chevron-down" : "chevron-right")).size(12))
         .child(`Herdr's mods · ${herdrs.length} · always on`),
     );
-    if (this.showShipped) list.push(...herdrs.map((m) => this.row(t, m)));
+    if (this.showShipped) list.push(...herdrs.map((m) => this.row(t, m, updates)));
     return list;
   }
 
-  browseList(t) {
+  browseList(t, updates) {
     const list = [];
     if (!this.index) {
       list.push(div().px(10).py(8).text_size(12.5).text_color(this.fetchError ? t.blocked : t.dim).child(this.fetchError ?? "Loading herdr.dev/mods…"));
@@ -1166,7 +1166,7 @@ export default class ModManager extends View {
     const by = this.sort === "new" ? (a, b) => b.pushedAt.localeCompare(a.pushedAt) : (a, b) => b.stars - a.stars || b.pushedAt.localeCompare(a.pushedAt);
     const found = this.entries.filter((e) => this.matchesEntry(e)).sort(by);
     if (!found.length) list.push(div().px(10).py(6).text_size(12.5).text_color(t.dim).child("No mod matches."));
-    list.push(...found.slice(0, this.shown).map((e) => this.entryRow(t, e)));
+    list.push(...found.slice(0, this.shown).map((e) => this.entryRow(t, e, updates)));
     if (found.length > this.shown) {
       list.push(
         div()
@@ -1275,6 +1275,9 @@ export default class ModManager extends View {
     const t = theme();
     const layout = shared("layout");
     const browsing = this.tab === "browse";
+    // Computed once: each row looks its update up here instead of rebuilding
+    // the listing map, which is too slow to repeat per row inside a render.
+    const updates = this.updates;
     const intro = browsing
       ? "Mods people share on herdr.dev. Installing asks first and shows what the code reaches; mods run as you."
       : `Turn mods on and off. Off mods wait in ${DISABLED_DIR}/ and leave your layouts${layout ? ` (now: ${layout})` : ""}, which fall back to Herdr's own pieces until you turn them back on.`;
@@ -1297,7 +1300,7 @@ export default class ModManager extends View {
           .items_center()
           .child(svg(I("puzzle")).size(16).text_color(t.muted))
           .child(div().text_size(15).font_semibold().child("Mods"))
-          .child(h_flex().flex_1().pl(8).gap(2).child(this.tabButton(t, "installed", "Installed", this.updates.length)).child(this.tabButton(t, "browse", "Browse", 0)))
+          .child(h_flex().flex_1().pl(8).gap(2).child(this.tabButton(t, "installed", "Installed", updates.length)).child(this.tabButton(t, "browse", "Browse", 0)))
           .child(div().text_size(11).text_color(t.dim).child("Esc"))
           .child(
             div()
@@ -1343,7 +1346,7 @@ export default class ModManager extends View {
           .min_h(0)
           .pt(4)
           .overflow_y_scroll()
-          .children(browsing ? this.browseList(t) : this.installedList(t)),
+          .children(browsing ? this.browseList(t, updates) : this.installedList(t, updates)),
       )
       .child(
         div()
