@@ -76,6 +76,9 @@ const GITHUB_BACKOFF_MS = 60 * 60 * 1000;
 /** How many listings one check looks up on GitHub, at most. */
 const LOOKUPS_PER_CHECK = 20;
 
+/** How long reloaded mods get to start before the "reloaded" toast. */
+const RELOAD_SETTLE_MS = 1000;
+
 /** How many Browse rows are drawn before "Show more". */
 const PAGE = 40;
 
@@ -162,6 +165,8 @@ export default class ModManager extends View {
     this.mods = null; // entries, once scanned
     this.busy = {}; // name / listing key -> true while working on it
     this.errors = {}; // name / listing key -> last error text
+    this.reloading = false; // while "Reload all" runs
+    this.reloadError = null;
     this.showShipped = false;
     this.tab = "installed";
     this.sort = "stars";
@@ -370,6 +375,39 @@ export default class ModManager extends View {
     if (mod.shipped || mod.self) return;
     this.work(mod.name, cx, () => (mod.enabled ? this.disable(mod) : this.enable(mod)));
   }
+
+  /**
+   * Reloads every live mod in place. Herdr has no command for it, but a new
+   * modification time on a mod's file is enough to trigger its hot reload.
+   * This screen goes last, because its own reload ends this task; it is
+   * skipped while a row is working, so an install or update isn't cut off.
+   */
+  reloadAll(cx) {
+    if (this.reloading || this.working) return;
+    this.reloading = true;
+    this.reloadError = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const names = await folders(this.modsDir);
+        // -c: a folder without a main.js doesn't get an empty one.
+        const touch = (list) => run("touch", ["-c", ...list.map((n) => `${this.modsDir}/${n}/main.js`)]);
+        const others = names.filter((n) => n !== SELF);
+        if (others.length) await touch(others);
+        // Let the toast mod come back before notifying through it.
+        await cx.sleep(RELOAD_SETTLE_MS);
+        notify({ title: "Mods reloaded", body: `${names.length} mods loaded again.`, level: "success", timeout: 3500 });
+        if (!this.working) await touch([SELF]);
+      } catch (e) {
+        this.reloadError = message(e);
+      }
+      this.reloading = false;
+      cx.notify();
+    });
+  }
+
+  /** Whether a row is working or a question is open (a reload would drop it). */
+  get working() { return Boolean(this.prompt) || Object.keys(this.busy).length > 0; }
 
   /** Where a deleted folder goes: the system trash, so a delete can be undone. */
   get trashName() {
@@ -932,6 +970,14 @@ export default class ModManager extends View {
       .child(label);
   }
 
+  /** "Reload all", next to the filter in Installed; dimmed while a row works. */
+  reloadButton(t) {
+    if (this.reloading) return h_flex().flex_none().w(78).justify_center().child(this.spinner(t));
+    return this.button(t, "mm-reload", "Reload all", (cx) => this.reloadAll(cx))
+      .tooltip("Reload every mod in place")
+      .when(this.working, (el) => el.opacity(0.45));
+  }
+
   /** A square icon button with a tooltip. */
   iconButton(t, id, icon, tip, onClick, size = 26) {
     return div()
@@ -1322,6 +1368,8 @@ export default class ModManager extends View {
         h_flex()
           .flex_none()
           .pt(12)
+          .gap(8)
+          .items_center()
           .child(
             Input.new(this.input)
               .flex_1()
@@ -1335,8 +1383,10 @@ export default class ModManager extends View {
               .bg(t.background)
               .text_size(13)
               .text_color(t.foreground),
-          ),
+          )
+          .when(!browsing, (el) => el.child(this.reloadButton(t))),
       )
+      .when(!browsing && Boolean(this.reloadError), (el) => el.child(div().flex_none().pt(6).text_size(12).text_color(t.blocked).child(this.reloadError)))
       .when(browsing, (el) => el.child(this.browseBar(t)))
       .when(Boolean(this.prompt), (el) => el.child(this.promptCard(t)))
       .child(

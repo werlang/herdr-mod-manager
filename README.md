@@ -14,6 +14,7 @@ A **Mods** settings screen for Herdr: every installed mod with an on/off switch,
 - Under a mod installed from herdr.dev: `From owner/repo`, with **Update** when the listing has a newer commit, and **Unlink**. A mod with the same folder name as a listing gets a dim **Link to herdr.dev…**; it asks which listing (names alone can't tell, since authors reuse them).
 - A trash icon next to each of your mods' switches deletes it (asks first). It's taken out of your layouts like turning it off, then its folder goes to the system Trash (Finder as a fallback on macOS; `gio trash` or a plain delete on Linux). Its install record goes too; its key bindings stay.
 - **Browse**: the herdr.dev mods index, sorted by stars or by last push, filtered by the same box. Each row has a GitHub icon, then **Install** or **Update**. Click a listing for its preview and folders; click the preview to see it full size (click or Esc closes).
+- **Reload all**, next to the filter box in Installed: loads every mod again in place, without restarting Herdr. Mods start fresh, so unsaved state inside them is lost; terminals keep running.
 - A filter box, and Esc / × to close.
 
 ## How it behaves

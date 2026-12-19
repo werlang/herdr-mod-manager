@@ -10,7 +10,7 @@ A **Mods** settings screen: every installed Herdr mod with an on/off switch, a *
 
 - With `usage-status` in the status bar, a puzzle icon there opens it too.
 - Tabs **Installed** (with an update count) and **Browse**.
-- A filter box.
+- A filter box, with a **Reload all** button beside it in Installed: it `touch`es every live mod's `main.js`, which triggers Herdr's hot reload (this screen goes last, and is skipped while an install or update runs).
 - **Your mods**: one row per mod you installed or cloned, with title, folder, version, description, and where it's used (`Layout: werlang`, `Used by spaces-plus`, `Keys: cmd-w`). A trash icon and a switch on the right; off rows are muted and tagged `off`.
 - **Herdr's mods** (collapsed): the shipped mods, with locked switches.
 - Under a mod installed from herdr.dev: `From owner/repo · Update · Unlink`. Same-named untracked mods get **Link to herdr.dev…**, which asks which listing.

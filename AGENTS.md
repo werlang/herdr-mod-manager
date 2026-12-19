@@ -22,6 +22,8 @@ Source of truth for the `mod-manager` mod: a **Mods** screen (settings-style) th
 - Delete (trash icon): removes from layouts just like disable, then moves the folder to Trash (`mv` to `~/.Trash`, Finder via `osascript` if denied; `gio trash`/`rm -rf` on Linux) and deletes disable and source records.
 - Do not Link mods maintained by `sync.sh` from a local repo: update and sync will overwrite each other.
 
+- Reload all: Herdr has no reload command, so it runs `touch -c` on every `mods/*/main.js` (a new mtime alone triggers hot reload), this mod last because its own reload ends the task. It is blocked while a row is busy or a prompt is open.
+
 Also opens via the puzzle icon in the status bar, which `usage-status` (`herdr-usage-status` repo) displays when this mod is installed, along with the update count.
 
 Herdr's native Settings screen does not accept mod sections, which is why this mod is its own dialog.
