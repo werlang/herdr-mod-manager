@@ -12,7 +12,7 @@ A **Mods** settings screen for Herdr: every installed mod with an on/off switch,
   - `Keys: …` — bindings in `keys.json` that run its commands.
 - **Herdr's mods** (collapsed) — shipped mods, listed but locked: Herdr restores them on every start.
 - Under a mod installed from herdr.dev: `From owner/repo`, with **Update** when the listing has a newer commit, and **Unlink**. A mod with the same folder name as a listing gets a dim **Link to herdr.dev…**; it asks which listing (names alone can't tell, since authors reuse them).
-- A trash icon next to each of your mods' switches deletes it (asks first). It's taken out of your layouts like turning it off, then its folder goes to the system Trash (Finder as a fallback on macOS; `gio trash` or a plain delete on Linux). Its install record goes too; its key bindings stay.
+- A trash icon next to each of your mods' switches deletes it (asks first). It's taken out of your layouts (what it replaced comes back, its own blocks are removed, not just hidden), then its folder goes to the system Trash (Finder as a fallback on macOS; `gio trash` or a plain delete on Linux). Its install record goes too; its key bindings stay.
 - **Browse**: the herdr.dev mods index, sorted by stars or by last push, filtered by the same box. Each row has a GitHub icon, then **Install** or **Update**. Click a listing for its preview and folders; click the preview to see it full size (click or Esc closes).
 - **Reload all**, next to the filter box in Installed: loads every mod again in place, without restarting Herdr. Mods start fresh, so unsaved state inside them is lost; terminals keep running.
 - A filter box, and Esc / × to close.
@@ -24,7 +24,8 @@ Turning a mod **off**:
 1. In each personal layout (`layouts/*.json`, not Herdr's shipped ones) that uses it:
    - a block switches to the mod it was cloned from (`cloned_from` in `mod.json`), else to the shipped mod named like the block (`files`, `changes`), else it is hidden;
    - a stack header goes back to the plain `tabs` strip; a pane header is removed;
-   - a custom `terminal_menu` is removed, so Herdr's `menu` is used.
+   - a custom `terminal_menu` or `toast` is removed, so Herdr's is used, and it leaves `link_handlers`;
+   - where this screen put the mod in place of another one, that one comes back.
 2. The folder moves to `~/.config/herdr-app/mods-disabled/<name>`. Herdr only loads `mods/`.
 3. What changed is recorded in `mods-disabled/.mod-manager.json`.
 
@@ -37,6 +38,17 @@ Herdr redraws from the files within a second, so the switch applies live.
 - what its code reaches: network, programs (`exec`/`hc`), files outside its own folder;
 - the folders it adds. A taken name gets a free one (`name-2`), with its `mods/<name>/` asset paths, self-opening overlays and key commands renamed;
 - the keys from its `keys.json` it adds. A key you already use is never replaced; the prompt says which ones were kept.
+
+- where it goes in the layout on screen.
+
+**It's added to your layout**, so you see it right away:
+
+- a clone (`cloned_from`) replaces the piece it was cloned from, or your own clone of that piece; a toast or terminal menu mod is set on the layout;
+- else it goes where the JSON block in its `RECIPE.md` says (sidebar, status bar, floating), or where its `mod.json` `place` docks it;
+- else in the sidebar, under the lists. Blocks meant for the Files/Changes stack are docked beside the terminals, since the stack shows only what the tab bar has a button for;
+- a mod that opens by itself (a dialog, command palette entries) adds nothing.
+
+One of Herdr's own layouts can't be edited, so it's copied first (`main-copy`) and the copy is shown. If Herdr refuses the changed layout, it's put back. **Install without adding** skips this, and an installed mod that isn't in the layout on screen has an **Add to layout** link in its row.
 
 After `herdr-app check` passes, the install is recorded in `mods-disabled/.mod-manager-sources.json`: the listing, the commit, and the mod folder's git tree hash.
 

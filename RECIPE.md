@@ -23,16 +23,16 @@ A **Mods** settings screen: every installed Herdr mod with an on/off switch, a *
 - On: the folder moves back and the recorded layout changes are undone, unless you changed that spot yourself meanwhile.
 - Applies live; a toast confirms each switch.
 - Shipped layouts and shipped mods are never edited.
-- Delete (asks first): out of layouts as with Off, then the folder goes to the system Trash (`mv` to `~/.Trash`, Finder via `osascript` if that's refused; `gio trash` or `rm -rf` on Linux). Its disable record and source record go; key bindings stay.
-- Install: the repo tarball at `headCommit` is unpacked in `mods-disabled/.mod-manager-cache/dl-*`, scanned (network, programs, outside files) and shown before anything is written. Taken names become `name-2` with paths renamed. Keys are merged without replacing yours. The install is recorded in `mods-disabled/.mod-manager-sources.json`.
+- Delete (asks first): out of layouts as with Off, but its own blocks are removed instead of hidden, then the folder goes to the system Trash (`mv` to `~/.Trash`, Finder via `osascript` if that's refused; `gio trash` or `rm -rf` on Linux). Its disable record and source record go; key bindings stay.
+- Install: the repo tarball at `headCommit` is unpacked in `mods-disabled/.mod-manager-cache/dl-*`, scanned (network, programs, outside files) and shown before anything is written. Taken names become `name-2` with paths renamed. Keys are merged without replacing yours. The mod is then added to the layout on screen (the prompt says where): a clone replaces its original, others follow the JSON block in their `RECIPE.md` or `place`, else go in the sidebar; dialogs add nothing. A shipped layout is copied first. **Install without adding** skips it; **Add to layout** in a row does it later. The install is recorded in `mods-disabled/.mod-manager-sources.json`.
 - What counts as an update: the index's `headCommit` is the repo's, so it moves for any change. When it moves, `api.github.com/repos/<repo>/contents/<path>/mods?ref=<commit>` gives each mod folder's git tree hash (one call per listing; 1 h pause after a 403/429). Only a hash different from the one recorded at install (computed with `git add -A -f` + `write-tree` in a scratch repo) counts. An unchanged hash moves the recorded commit forward. The download is hashed again before asking.
 - Update: **Replace** (old folder kept as `mods-disabled/<name>.old-<time>`, restored if `herdr-app check` fails), **Keep mine as a clone** (`herdr-app do mod.clone` to `<name>-mine`, then replace), or **Cancel**. An edited copy (hash ≠ the one after install) is flagged, and **Keep mine as a clone** comes first.
 - The index is cached (`mods-disabled/.mod-manager-cache/index.json`) and fetched again on open, on refresh, and once a day by `usage-status`, which reads `mods-disabled/.mod-manager-updates.json` for its badge.
 
 ## Built from
 
-- A new mod, `mods/mod-manager`: `main.js` (the dialog), `manager.js` (pure layout logic: find references, fall back, restore) and `catalog.js` (pure index logic: validate listings, pending updates, free names, renames, key merge, risk notes), both unit-tested with `node --test`.
-- `herdr` APIs: `appHome`, `exec` (`mv`, `rm`, `curl`, `tar`, `herdr-app check`, `herdr-app do mod.clone`, `open`), `fetch`, `fs/promises` (`readdir`, `readFile`, `writeFile`, `mkdir`, `exists`), `image`, `theme`, `shared("layout")`, `notify`, `props`/`closeOverlay`, `window().platform`.
+- A new mod, `mods/mod-manager`: `main.js` (the dialog), `manager.js` (pure layout logic: find references, fall back, remove, restore), `placement.js` (pure: where a new mod goes in a layout) and `catalog.js` (pure index logic: validate listings, pending updates, free names, renames, key merge, risk notes), all unit-tested with `node --test`.
+- `herdr` APIs: `appHome`, `exec` (`mv`, `rm`, `curl`, `tar`, `herdr-app check`, `herdr-app do mod.clone` / `layout.clone`, `herdr-app status`, `open`), `fetch`, `fs/promises` (`readdir`, `readFile`, `writeFile`, `mkdir`, `exists`), `image`, `theme`, `shared("layout")`, `notify`, `props`/`closeOverlay`, `window().platform`.
 - `mod.json` declares it as a 600×620 dialog, so `mod.open mod-manager` opens it.
 - Icons: a puzzle glyph, and copies of `workspace-chrome`'s x, chevrons and spinner.
 
@@ -50,5 +50,5 @@ A **Mods** settings screen: every installed Herdr mod with an on/off switch, a *
 - `herdr-app check` passes for `mods/mod-manager`.
 - `cmd-shift-,` opens the dialog; Esc closes it.
 - Turning a mod placed in your layout off swaps the block to its fallback and moves the folder to `mods-disabled/`; turning it on restores both.
-- Browse lists the index; installing a listing asks first, adds its folder and records it; an older recorded commit shows **Update**, whose three choices behave as above.
+- Browse lists the index; installing a listing asks first, adds its folder, puts it in the layout on screen and records it; deleting it leaves the layout as it was; an older recorded commit shows **Update**, whose three choices behave as above.
 - `herdr-app status` reports no errors.
