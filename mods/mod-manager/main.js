@@ -13,6 +13,11 @@
 // and undoes exactly those layout changes. Herdr's shipped mods are listed
 // but locked: Herdr restores them on every start.
 //
+// Installing also puts the mod into the layout on screen (placement.js), or
+// into a copy of it when it is one of Herdr's, which can't be edited.
+// Deleting takes it out of every personal layout and puts back what it
+// replaced. What was placed is kept in mods-disabled/.mod-manager.json.
+//
 // Browse reads the index herdr.dev/mods is built from (cached in
 // mods-disabled/.mod-manager-cache/, fetched again when this screen opens,
 // on Refresh, and by usage-status once a day). Installing downloads the repo
@@ -28,7 +33,7 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { appHome, home as userHome, exec, theme, props, closeOverlay, notify, shared, window as herdrWindow } from "herdr";
+import { appHome, home as userHome, exec, theme, props, closeOverlay, notify, shared, layout as shownLayout, window as herdrWindow } from "herdr";
 import * as fs from "fs/promises";
 import {
   SELF,
@@ -44,6 +49,7 @@ import {
   usedByMods,
   keysFor,
 } from "./manager.js";
+import { spotFromRecipe, placeInLayout } from "./placement.js";
 import {
   INDEX_URL,
   SOURCES_FILE,
@@ -78,6 +84,12 @@ const LOOKUPS_PER_CHECK = 20;
 
 /** How long reloaded mods get to start before the "reloaded" toast. */
 const RELOAD_SETTLE_MS = 1000;
+
+/** How long Herdr gets to dock a mod by itself, or to write a copied layout. */
+const HERDR_WAIT_MS = 4000;
+
+/** How long Herdr takes, at most, to read a changed layout and report errors. */
+const LAYOUT_SETTLE_MS = 1500;
 
 /** How many Browse rows are drawn before "Show more". */
 const PAGE = 40;
@@ -232,16 +244,8 @@ export default class ModManager extends View {
     this.state.disabled ??= {};
     this.sources = (await readJson(this.sourcesPath)) ?? {};
 
-    // Layouts: every *.json file directly in layouts/.
-    let layoutFiles = [];
-    try {
-      layoutFiles = (await fs.readdir(this.layoutsDir)).filter((n) => n.endsWith(".json"));
-    } catch {}
-    this.layouts = {};
-    for (const file of layoutFiles) {
-      const json = await readJson(`${this.layoutsDir}/${file}`);
-      if (json) this.layouts[file.slice(0, -".json".length)] = json;
-    }
+    this.state.placed ??= {};
+    await this.readLayouts();
     const usedIn = {};
     for (const [layout, json] of Object.entries(this.layouts)) {
       for (const mod of modsUsedBy(json)) (usedIn[mod] ??= []).push(layout);
@@ -276,6 +280,21 @@ export default class ModManager extends View {
     for (const name of Object.keys(this.sources)) if (!all.some((m) => m.name === name)) delete this.sources[name];
     this.mods = all;
     this.scanError = null;
+    for (const mod of all) mod.canAdd = this.canAdd(mod);
+  }
+
+  /** Reads every *.json file directly in layouts/ into this.layouts. */
+  async readLayouts() {
+    let files = [];
+    try {
+      files = (await fs.readdir(this.layoutsDir)).filter((n) => n.endsWith(".json"));
+    } catch {}
+    const layouts = {};
+    for (const file of files) {
+      const json = await readJson(`${this.layoutsDir}/${file}`);
+      if (json) layouts[file.slice(0, -".json".length)] = json;
+    }
+    this.layouts = layouts;
   }
 
   async writeState() {
@@ -297,19 +316,35 @@ export default class ModManager extends View {
     if (await fs.exists(path)) await move(path, `${path}.old-${Date.now()}`);
   }
 
-  /** Takes the mod out of personal layouts, then parks its folder. */
-  async disable(mod, { quiet = false } = {}) {
+  /**
+   * Takes the mod out of every personal layout, putting back what it
+   * replaced there. With `remove`, its own blocks go instead of hiding.
+   * @returns {Promise<Record<string, object[]>>} layout name -> changes
+   */
+  async takeOut(mod, remove = false) {
     const available = new Set(this.mods.filter((m) => m.enabled && m.name !== mod.name).map((m) => m.name));
     const changed = {};
+    // Read again: the layout may have been edited since this screen opened.
+    await this.readLayouts();
     for (const [layout, json] of Object.entries(this.layouts)) {
       // Shipped layouts are Herdr's (an edit gets moved to <name>-edited).
       if (this.shippedLayouts.has(layout) || !referencesIn(json, mod.name).length) continue;
       const copy = JSON.parse(JSON.stringify(json));
-      const changes = disableInLayout(copy, mod.name, (id) => fallbackFor(mod.name, mod.manifest, id, available));
+      const changes = disableInLayout(copy, mod.name, (id) => fallbackFor(mod.name, mod.manifest, id, available), {
+        placed: this.state.placed[mod.name]?.[layout] ?? [],
+        available,
+        remove,
+      });
       if (!changes.length) continue;
       await this.writeLayout(layout, copy);
       changed[layout] = changes;
     }
+    return changed;
+  }
+
+  /** Takes the mod out of personal layouts, then parks its folder. */
+  async disable(mod, { quiet = false, remove = false } = {}) {
+    const changed = await this.takeOut(mod, remove);
     try {
       await fs.mkdir(this.parkDir, { recursive: true });
       await this.setAside(`${this.parkDir}/${mod.name}`);
@@ -418,7 +453,7 @@ export default class ModManager extends View {
   /** Asks before deleting a mod, saying what else changes. */
   askDelete(mod, cx) {
     const lines = [];
-    if (mod.layouts.length) lines.push(`It's taken out of ${mod.layouts.join(", ")} first; those spots fall back to Herdr's pieces.`);
+    if (mod.layouts.length) lines.push(`It's taken out of ${mod.layouts.join(", ")} first; what it replaced comes back, and its own blocks go.`);
     if (mod.usedBy.length) lines.push(`${mod.usedBy.join(", ")} name${mod.usedBy.length === 1 ? "s" : ""} it in code and may stop working fully.`);
     if (mod.keys.length) lines.push(`Its keys (${mod.keys.join(", ")}) stay in keys.json and do nothing.`);
     this.ask(cx, {
@@ -436,11 +471,14 @@ export default class ModManager extends View {
 
   /** Takes the mod out of layouts (as turning it off does), then trashes the folder. */
   async remove(mod) {
-    if (mod.enabled) await this.disable(mod, { quiet: true });
+    if (mod.enabled) await this.disable(mod, { quiet: true, remove: true });
     const parked = `${this.parkDir}/${mod.name}`;
     await this.trash(parked, mod.name);
-    // Nothing to put back any more: the layouts keep their fallbacks.
+    // Turned off earlier: its blocks were only hidden, so they go now.
+    if (!mod.enabled) await this.takeOut(mod, true);
+    // Nothing to put back any more.
     delete this.state.disabled[mod.name];
+    delete this.state.placed[mod.name];
     await this.writeState();
     if (this.sources[mod.name]) {
       delete this.sources[mod.name];
@@ -470,6 +508,130 @@ export default class ModManager extends View {
       if (r?.code === 0) return;
     }
     await run("rm", ["-rf", path]);
+  }
+
+  // ---- Layout placement ------------------------------------------------------
+
+  /** mod.json of every installed mod, to follow chains of clones. */
+  get manifests() {
+    return Object.fromEntries((this.mods ?? []).map((m) => [m.name, m.manifest]));
+  }
+
+  /** Whether "Add to layout" has something to do for an installed mod. */
+  canAdd(mod) {
+    if (!mod.enabled || mod.shipped || mod.self || mod.usedBy.length) return false;
+    return Boolean(this.planPlacement([this.placeable(mod)]));
+  }
+
+  /** An installed mod as placeInLayout takes it. */
+  placeable(mod) {
+    return { name: mod.name, manifest: mod.manifest, spot: this.sources[mod.name]?.spot ?? null };
+  }
+
+  /**
+   * Where mods would go in the layout on screen; nothing is written.
+   * @returns {{ layout: string, json: object, changes: Record<string, object[]>, lines: string[] } | null}
+   */
+  planPlacement(items, layout = shared("layout")) {
+    const current = this.layouts?.[layout];
+    if (!current) return null;
+    const json = JSON.parse(JSON.stringify(current));
+    const manifests = { ...this.manifests, ...Object.fromEntries(items.map((i) => [i.name, i.manifest ?? {}])) };
+    const changes = {};
+    const lines = [];
+    for (const item of items) {
+      const placed = placeInLayout(json, item, manifests);
+      if (!placed) continue;
+      changes[item.name] = placed.changes;
+      lines.push(`${item.name}: ${placed.where}`);
+    }
+    return lines.length ? { layout, json, changes, lines } : null;
+  }
+
+  /** The prompt line saying where mods go. */
+  placementLine(plan) {
+    const copy = this.shippedLayouts.has(plan.layout) ? ` (a copy of it: ${plan.layout} is Herdr's and can't be edited)` : "";
+    return `Adds to your layout ${plan.layout}${copy}. ${plan.lines.join(". ")}`;
+  }
+
+  /** Layout errors Herdr reports now. */
+  async layoutErrors() {
+    const r = await exec("herdr-app", ["status"]).catch(() => null);
+    try {
+      return (JSON.parse(r.stdout).errors ?? []).map(String).filter((e) => /layout/i.test(e));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Puts mods into the layout on screen, copying it first when it is
+   * Herdr's. If Herdr rejects the result, the layout goes back as it was.
+   * @returns {Promise<string | null>} the layout they went into, or null when there was nothing to add
+   */
+  async place(items, cx) {
+    let layout = shared("layout");
+    await this.readLayouts();
+    if (!this.planPlacement(items, layout)) return null;
+    if (this.shippedLayouts.has(layout)) {
+      const as = freeName(`${layout}-copy`, new Set(Object.keys(this.layouts)));
+      await run("herdr-app", ["do", "layout.clone", JSON.stringify({ name: layout, as })]);
+      for (let waited = 0; !(await readJson(`${this.layoutsDir}/${as}.json`)); waited += 200) {
+        if (waited >= HERDR_WAIT_MS) throw new Error(`Herdr didn't write layouts/${as}.json`);
+        await cx.sleep(200);
+      }
+      layout = as;
+      await this.readLayouts();
+    }
+    const before = this.layouts[layout];
+    const known = await this.layoutErrors();
+    const plan = this.planPlacement(items, layout);
+    if (!plan) return null;
+    await this.writeLayout(layout, plan.json);
+    await cx.sleep(LAYOUT_SETTLE_MS);
+    const error = (await this.layoutErrors()).find((e) => !known.includes(e) && !/cannot reach/.test(e));
+    if (error) {
+      await this.writeLayout(layout, before);
+      throw new Error(`Herdr refused the layout change, so it was undone: ${error}`);
+    }
+    for (const [name, changes] of Object.entries(plan.changes)) (this.state.placed[name] ??= {})[layout] = changes;
+    await this.writeState();
+    return layout;
+  }
+
+  /**
+   * Herdr docks a mod with a `place` by itself, the first time it ever sees
+   * its folder name. Waits for that, so it isn't added twice.
+   */
+  async waitForDock(items, cx) {
+    for (let waited = 0; waited < HERDR_WAIT_MS; waited += 200) {
+      if (items.every((i) => referencesIn(shownLayout() ?? {}, i.name).length)) return;
+      await cx.sleep(200);
+    }
+  }
+
+  /** Asks before adding an installed mod to the layout on screen. */
+  askAdd(mod, cx) {
+    const items = [this.placeable(mod)];
+    const plan = this.planPlacement(items);
+    if (!plan) return;
+    this.ask(cx, {
+      id: mod.name,
+      title: `Add ${mod.title} to your layout?`,
+      notes: [],
+      lines: [this.placementLine(plan)],
+      actions: [
+        {
+          label: "Add",
+          primary: true,
+          run: async (cx) => {
+            const layout = await this.place(items, cx);
+            if (layout) notify({ title: `${mod.title} added`, body: `It's in ${layout} now.`, level: "success", timeout: 3500 });
+          },
+        },
+        { label: "Cancel" },
+      ],
+    });
   }
 
   // ---- The index -----------------------------------------------------------
@@ -658,19 +820,24 @@ export default class ModManager extends View {
     this.work(key, cx, async () => {
       const dl = await this.download(entry);
       const taken = this.takenNames();
+      const recipe = await fs.readFile(`${dl.base}/RECIPE.md`, "utf8").catch(() => "");
       const plan = [];
+      const texts = {};
       for (const from of entry.modNames) {
         const src = `${dl.base}/mods/${from}`;
         if (!(await fs.exists(`${src}/mod.json`)) && !(await fs.exists(`${src}/main.js`))) continue;
         const to = freeName(from, taken);
         taken.add(to);
         const text = (await Promise.all((await filesIn(src)).filter((f) => /\.(js|mjs)$/.test(f)).map((f) => fs.readFile(f, "utf8").catch(() => "")))).join("\n");
-        plan.push({ from, to, src, notes: riskNotes(text, from), tree: await this.treeHash(src) });
+        texts[from] = text;
+        plan.push({ from, to, src, notes: riskNotes(text, from), tree: await this.treeHash(src), manifest: await readJson(`${src}/mod.json`), spot: spotFromRecipe(recipe, from) });
       }
       if (!plan.length) {
         await this.removeDownload(dl.dir);
         throw new Error("No mod folder found at the listed commit");
       }
+      // A folder only its siblings name is a helper they open.
+      for (const p of plan) p.companion = usedByMods(p.from, texts).length > 0;
       let keys = null;
       if (await fs.exists(`${dl.base}/keys.json`)) {
         let theirs = (await readJson(`${dl.base}/keys.json`)) ?? {};
@@ -681,6 +848,9 @@ export default class ModManager extends View {
       const lines = plan.map((p) => (p.from === p.to ? `Adds mods/${p.to}/` : `Adds mods/${p.to}/ (${p.from} is taken; its paths are renamed)`));
       if (keys?.added.length) lines.push(`Adds keys: ${keys.added.join(", ")}`);
       if (keys?.conflicts.length) lines.push(`Keeps your ${keys.conflicts.map((c) => `${c.key} (${c.mine})`).join(", ")}; the mod wanted ${keys.conflicts.map((c) => c.theirs).join(", ")}`);
+      await this.readLayouts();
+      const placement = this.planPlacement(plan.map((p) => ({ ...p, name: p.to })));
+      lines.push(placement ? this.placementLine(placement) : "Adds nothing to your layout: it has no block of its own to show there.");
       this.ask(cx, {
         id: key,
         title: `Install ${entry.name}?`,
@@ -689,15 +859,17 @@ export default class ModManager extends View {
         lines,
         cleanup: () => this.removeDownload(dl.dir),
         actions: [
-          { label: "Install", primary: true, run: () => this.install(entry, plan, keys, dl) },
+          { label: "Install", primary: true, run: (cx) => this.install(entry, plan, keys, dl, cx) },
+          ...(placement && plan.some((p) => (p.manifest?.place ?? "none") === "none") ? [{ label: "Install without adding", run: (cx) => this.install(entry, plan, keys, dl, cx, false) }] : []),
           { label: "Cancel" },
         ],
       });
     });
   }
 
-  async install(entry, plan, keys, dl) {
+  async install(entry, plan, keys, dl, cx, addToLayout = true) {
     const done = [];
+    const seen = (await readJson(`${this.home}/seen.json`)) ?? [];
     try {
       for (const p of plan) {
         await this.renameFolder(p.src, p.from, p.to);
@@ -715,11 +887,26 @@ export default class ModManager extends View {
     for (const p of plan) {
       const localTree = await this.treeHash(`${this.modsDir}/${p.to}`);
       this.sources[p.to] = sourceRecord(entry, p.from, entry.headCommit, { tree: p.tree, localTree, remoteCommit: entry.headCommit, remoteTree: p.tree });
+      this.sources[p.to].spot = p.spot;
     }
     await this.writeSources();
     if (keys?.added.length) await writeJson(`${this.home}/keys.json`, keys.merged);
     const names = plan.map((p) => p.to).join(", ");
-    notify({ title: `${entry.name} installed`, body: `In mods/${names}. Add it to a layout to see it.`, level: "success", timeout: 4500 });
+    let layout = null;
+    if (addToLayout) {
+      const docks = plan.filter((p) => ["left", "right", "top", "bottom"].includes(p.manifest?.place) && !seen.includes(p.to));
+      const items = plan.map((p) => ({ ...p, name: p.to }));
+      if (docks.length) await this.waitForDock(docks.map((p) => ({ name: p.to })), cx);
+      try {
+        // The shown tree, not only the file: Herdr's own docking counts.
+        const missing = items.filter((i) => !referencesIn(shownLayout() ?? {}, i.name).length);
+        layout = await this.place(missing, cx);
+        if (!layout && missing.length < items.length) layout = shared("layout");
+      } catch (e) {
+        throw new Error(`Installed in mods/${names}, but not added to your layout. ${message(e)}`);
+      }
+    }
+    notify({ title: `${entry.name} installed`, body: layout ? `Added to your layout ${layout}.` : `In mods/${names}.`, level: "success", timeout: 4500 });
   }
 
   // ---- Update ----------------------------------------------------------------
@@ -849,9 +1036,9 @@ export default class ModManager extends View {
       cx.notify();
       return;
     }
-    this.work(prompt.id, cx, async () => {
+    this.work(prompt.id, cx, async (cx) => {
       try {
-        await action.run();
+        await action.run(cx);
       } finally {
         await prompt.cleanup?.();
       }
@@ -1033,7 +1220,8 @@ export default class ModManager extends View {
     }
     const factsLine = h_flex().gap(8).items_center()
       .when(facts.length > 0, (el) => el.child(div().min_w(0).text_size(11.5).text_color(t.dim).truncate().child(facts.join("  ·  "))))
-      .when(candidates.length > 0, (el) => el.child(this.link(t, `mm-link-${mod.name}`, "Link to herdr.dev…", (cx) => this.askLink(mod, candidates, cx), t.dim)));
+      .when(candidates.length > 0, (el) => el.child(this.link(t, `mm-link-${mod.name}`, "Link to herdr.dev…", (cx) => this.askLink(mod, candidates, cx), t.dim)))
+      .when(mod.canAdd && !this.busy[mod.name], (el) => el.child(this.link(t, `mm-add-${mod.name}`, "Add to layout", (cx) => this.askAdd(mod, cx))));
     return v_flex()
       .flex_none()
       .id(`mm-row-${mod.name}`)
@@ -1063,7 +1251,7 @@ export default class ModManager extends View {
                   .when(!mod.enabled, (el) => el.child(this.badge(t, "off", t.blocked))),
               )
               .when(Boolean(mod.description), (el) => el.child(div().text_size(12).text_color(t.dim).truncate().child(mod.description)))
-              .when(facts.length > 0 || candidates.length > 0, (el) => el.child(factsLine))
+              .when(facts.length > 0 || candidates.length > 0 || mod.canAdd, (el) => el.child(factsLine))
               .when(Boolean(source), (el) => el.child(origin)),
           )
           .when(!mod.shipped && !mod.self && !this.busy[mod.name], (el) => el.child(this.iconButton(t, `mm-del-${mod.name}`, "trash", "Delete", (cx) => this.askDelete(mod, cx), 24)))

@@ -1,6 +1,6 @@
 {
   "name": "mod-manager",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "title": "Mod Manager",
   "description": "Mods screen to turn mods on and off, browse and install mods from herdr.dev, and update them",
   "place": "none",
