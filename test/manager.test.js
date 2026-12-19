@@ -127,7 +127,9 @@ describe("werlang layout", () => {
       if (avail.has(name)) continue;
       const l = JSON.parse(JSON.stringify(original));
       const changes = disableInLayout(l, name, (id) => fallbackFor(name, { cloned_from: { name: clones[name] } }, id, avail));
-      assert.equal(referencesIn(l, name).length, 0, name);
+      // Only blocks hidden for lack of a fallback still name it.
+      const hidden = changes.filter((c) => c.kind === "hide").length;
+      assert.equal(referencesIn(l, name).length, hidden, name);
       restoreLayout(l, changes);
       assert.deepEqual(l, original, name);
     }

@@ -12,6 +12,9 @@ export const DISABLED_DIR = "mods-disabled";
 /** State file inside DISABLED_DIR recording what each disable changed. */
 export const STATE_FILE = ".mod-manager.json";
 
+/** Root fields of a layout that name one mod. */
+const ROOT_FIELDS = ["terminal_menu", "toast"];
+
 /**
  * Names Herdr ships (and rewrites on every start), from `installed.json`.
  * @param {Record<string, unknown>} installed parsed installed.json
@@ -42,7 +45,7 @@ export function isParkedName(name) {
  * @param {(obj: Record<string, any>, path: (string|number)[]) => void} fn
  * @param {(string|number)[]} [path]
  */
-function walk(node, fn, path = []) {
+export function walk(node, fn, path = []) {
   if (Array.isArray(node)) {
     node.forEach((child, i) => walk(child, fn, [...path, i]));
     return;
@@ -55,11 +58,11 @@ function walk(node, fn, path = []) {
 }
 
 /**
- * Every place a layout uses a mod: block content, a stack header, the
- * root terminal menu.
+ * Every place a layout uses a mod: block content, a stack header, and the
+ * root's terminal menu, toast and link handlers.
  * @param {object} layout parsed layout JSON
  * @param {string} name mod folder name
- * @returns {{ kind: "block" | "header" | "terminal_menu", id: string | null, path: (string|number)[] }[]}
+ * @returns {{ kind: "block" | "header" | "terminal_menu" | "toast" | "link_handlers", id: string | null, path: (string|number)[] }[]}
  */
 export function referencesIn(layout, name) {
   const refs = [];
@@ -68,7 +71,9 @@ export function referencesIn(layout, name) {
       refs.push({ kind: "block", id: obj.id ?? null, path });
     }
     if (obj.header === name) refs.push({ kind: "header", id: obj.id ?? null, path });
-    if (path.length === 0 && obj.terminal_menu === name) refs.push({ kind: "terminal_menu", id: obj.id ?? null, path });
+    if (path.length > 0) return;
+    for (const kind of ROOT_FIELDS) if (obj[kind] === name) refs.push({ kind, id: obj.id ?? null, path });
+    if (Array.isArray(obj.link_handlers) && obj.link_handlers.includes(name)) refs.push({ kind: "link_handlers", id: obj.id ?? null, path });
   });
   return refs;
 }
@@ -83,7 +88,9 @@ export function modsUsedBy(layout) {
   walk(layout, (obj, path) => {
     if (obj.content && typeof obj.content === "object" && typeof obj.content.mod === "string") used.add(obj.content.mod);
     if (typeof obj.header === "string" && obj.header !== "tabs") used.add(obj.header);
-    if (path.length === 0 && typeof obj.terminal_menu === "string") used.add(obj.terminal_menu);
+    if (path.length > 0) return;
+    for (const field of ROOT_FIELDS) if (typeof obj[field] === "string") used.add(obj[field]);
+    if (Array.isArray(obj.link_handlers)) for (const mod of obj.link_handlers) if (typeof mod === "string") used.add(mod);
   });
   return used;
 }
@@ -131,44 +138,122 @@ function locate(layout, change) {
   return node && typeof node === "object" ? node : null;
 }
 
+/** Whether a layout option patches a node by id; Herdr rejects unknown ids there. */
+function optionNames(layout, id) {
+  return Object.values(layout.options ?? {}).some((option) => Object.values(option?.set ?? {}).some((patch) => patch && id in patch));
+}
+
+/** The list holding a node (children or floating) and the node owning it. */
+function ownerOf(layout, node) {
+  let owner = null;
+  walk(layout, (obj) => {
+    for (const list of ["children", "floating"]) {
+      if (!owner && Array.isArray(obj[list]) && obj[list].includes(node)) owner = { parent: obj, list };
+    }
+  });
+  return owner;
+}
+
 /**
- * Takes a mod out of a layout, in place. Blocks switch to a fallback mod or
- * hide; a stack header goes back to the plain `tabs` strip; a terminal
- * menu goes back to Herdr's.
+ * Removes a block, along with containers it leaves empty and a wrapper that
+ * placeInLayout made for it. Null when it has to stay (an option names it).
+ * @returns {object | null} the change, for restoreLayout
+ */
+function removeNode(layout, block, placed) {
+  let node = block;
+  let owner = ownerOf(layout, node);
+  while (owner && owner.list === "children" && owner.parent !== layout && owner.parent.children.length === 1 && ownerOf(layout, owner.parent)) {
+    node = owner.parent;
+    owner = ownerOf(layout, node);
+  }
+  if (!owner) return null;
+  let named = false;
+  walk(node, (obj) => { if (typeof obj.id === "string" && optionNames(layout, obj.id)) named = true; });
+  if (named) return null;
+
+  const { parent, list } = owner;
+  const index = parent[list].indexOf(node);
+  const change = { kind: "remove", id: node.id ?? null, parent: parent.id ?? null, list, index, value: JSON.parse(JSON.stringify(node)) };
+  parent[list].splice(index, 1);
+  if (list === "floating" && !parent.floating.length) delete parent.floating;
+  if (parent.type === "stack" && node.id && parent.active === node.id) {
+    if (parent.children[0]?.id) parent.active = parent.children[0].id;
+    else delete parent.active;
+  }
+  const wrapped = list === "children" && parent.children.length === 1 && placed.some((c) => c.kind === "wrap" && c.id === parent.id);
+  const outer = wrapped ? ownerOf(layout, parent) : null;
+  if (outer) {
+    const [only] = parent.children;
+    if (parent.size) only.size = parent.size;
+    else delete only.size;
+    outer.parent[outer.list][outer.parent[outer.list].indexOf(parent)] = only;
+  }
+  return change;
+}
+
+/**
+ * Takes a mod out of a layout, in place. Blocks switch to what they replaced
+ * or to a fallback mod, else hide (or go, with `remove`); a stack header goes
+ * back to the plain `tabs` strip; a terminal menu or toast goes back to what
+ * it replaced, else Herdr's.
  * @param {object} layout parsed layout JSON (mutated)
  * @param {string} name mod being disabled
  * @param {(nodeId: string | null) => string | null} fallback
+ * @param {{ placed?: object[], available?: Set<string>, remove?: boolean }} [options]
+ *   placed: what placeInLayout changed here; available: enabled mods, to check
+ *   that a replaced one still exists; remove: the mod is going for good
  * @returns {object[]} changes, to give back to restoreLayout
  */
-export function disableInLayout(layout, name, fallback) {
+export function disableInLayout(layout, name, fallback, { placed = [], available = new Set(), remove = false } = {}) {
   const changes = [];
+  const going = [];
   for (const ref of referencesIn(layout, name)) {
     const node = at(layout, ref.path);
-    if (ref.kind === "terminal_menu") {
-      delete node.terminal_menu;
-      changes.push({ kind: ref.kind, id: ref.id, path: ref.path, before: name });
+    if (ROOT_FIELDS.includes(ref.kind)) {
+      const before = placed.find((c) => c.kind === "field" && c.field === ref.kind)?.before;
+      const after = before && available.has(before) ? before : null;
+      if (after) node[ref.kind] = after;
+      else delete node[ref.kind];
+      changes.push({ kind: ref.kind, id: ref.id, path: ref.path, before: name, after });
+    } else if (ref.kind === "link_handlers") {
+      const index = node.link_handlers.indexOf(name);
+      node.link_handlers = node.link_handlers.filter((mod) => mod !== name);
+      changes.push({ kind: ref.kind, id: ref.id, path: ref.path, before: name, index });
     } else if (ref.kind === "header") {
       node.header = "tabs";
       changes.push({ kind: ref.kind, id: ref.id, path: ref.path, before: name, after: "tabs" });
     } else {
-      const to = fallback(ref.id);
+      const swap = placed.find((c) => c.kind === "swap" && (c.id ? c.id === ref.id : JSON.stringify(c.path) === JSON.stringify(ref.path)));
+      const previous = swap && available.has(swap.before.mod) ? swap.before : null;
+      const inserted = placed.some((c) => c.kind === "insert" && c.id === ref.id);
+      const to = previous?.mod ?? (inserted ? null : fallback(ref.id));
       const isPaneHeader = ref.path[ref.path.length - 1] === "header";
       if (to) {
-        node.content.mod = to;
-        changes.push({ kind: "block", id: ref.id, path: ref.path, before: name, after: to });
+        changes.push({ kind: "block", id: ref.id, path: ref.path, before: name, after: to, content: node.content });
+        node.content = previous ? JSON.parse(JSON.stringify(previous)) : { ...node.content, mod: to };
       } else if (isPaneHeader) {
         // A pane frame's header ({ content: { mod }, height, ... }) can't be
         // hidden; drop it so panes draw bare, and keep it to put back.
         const parent = at(layout, ref.path.slice(0, -1));
         delete parent.header;
         changes.push({ kind: "drop", id: null, path: ref.path.slice(0, -1), before: name, value: node });
+      } else if (remove) {
+        going.push(node);
       } else {
         changes.push({ kind: "hide", id: ref.id, path: ref.path, before: name, hidden: node.hidden ?? null });
         node.hidden = true;
       }
     }
   }
-  return changes;
+  // Last, since removing shifts the paths above; from the end, and recorded
+  // the other way round, so restoring puts each back at its own index.
+  const removed = [];
+  for (const node of going.reverse()) {
+    const change = removeNode(layout, node, placed);
+    if (change) removed.unshift({ ...change, before: name });
+    else if (ownerOf(layout, node)) node.hidden = true;
+  }
+  return [...changes, ...removed];
 }
 
 /**
@@ -182,9 +267,27 @@ export function disableInLayout(layout, name, fallback) {
 export function restoreLayout(layout, changes) {
   let restored = 0;
   for (const change of changes ?? []) {
-    if (change.kind === "terminal_menu") {
-      if (layout.terminal_menu == null) {
-        layout.terminal_menu = change.before;
+    if (ROOT_FIELDS.includes(change.kind)) {
+      if ((layout[change.kind] ?? null) === (change.after ?? null)) {
+        layout[change.kind] = change.before;
+        restored++;
+      }
+      continue;
+    }
+    if (change.kind === "link_handlers") {
+      const handlers = (layout.link_handlers ??= []);
+      if (!handlers.includes(change.before)) {
+        handlers.splice(change.index, 0, change.before);
+        restored++;
+      }
+      continue;
+    }
+    if (change.kind === "remove") {
+      const parent = change.parent ? locate(layout, { id: change.parent, path: [] }) : layout;
+      let there = false;
+      walk(layout, (obj) => { if (change.id && obj.id === change.id) there = true; });
+      if (parent && !there) {
+        (parent[change.list] ??= []).splice(change.index, 0, change.value);
         restored++;
       }
       continue;
@@ -203,7 +306,8 @@ export function restoreLayout(layout, changes) {
       }
     } else if (change.kind === "block") {
       if (node.content?.mod === change.after) {
-        node.content.mod = change.before;
+        // Records from before 0.3 have no `content`.
+        node.content = change.content ?? { ...node.content, mod: change.before };
         restored++;
       }
     } else if (change.kind === "hide") {
